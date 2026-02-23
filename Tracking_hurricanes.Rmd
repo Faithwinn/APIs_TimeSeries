@@ -1,0 +1,132 @@
+---
+title: "Tracking Hurricanes"
+author: "Faithwin"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE, message=FALSE, warning=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(sf)        # for spatial data handling
+library(tidyverse) # for data wrangling (dplyr, readr, ggplot2)
+library(ggmap)     # mapping tools (not heavily used here but requested)
+library(spData)    # provides us_states dataset
+
+data(world)        # loads world spatial dataset
+data(us_states)    # loads US states polygon dataset
+
+```
+
+
+## R Markdown
+
+Introduction
+
+This report uses NOAA’s IBTrACS North Atlantic storm database to visualize historical storm tracks and quantify how many storms have affected each U.S. state. I convert storm coordinates to spatial features, map the storm tracks, and use a spatial join (st_join) between storm locations and U.S. state polygons to count unique storms per state.
+
+Libraries & Data
+I used sf for spatial objects and joins, tidyverse for data cleaning and summaries, and spData for U.S. state boundaries.
+
+```{r}
+dataurl <- "https://www.ncei.noaa.gov/data/international-best-track-archive-for-climate-stewardship-ibtracs/v04r01/access/csv/ibtracs.NA.list.v04r01.csv"
+
+storm_data <- read_csv(dataurl, show_col_types = FALSE)
+
+```
+
+
+
+```{r pressure, echo=FALSE}
+#IBTrACS stores coordinates like `"28.5N"` or `"75.2W"` as text.
+#We must convert them to real numbers.
+
+# Function to convert "28.5N" -> 28.5
+# and "75.2W" -> -75.2
+to_decimal <- function(x) {
+  x <- str_trim(x)                          # remove spaces
+  val <- as.numeric(str_remove(x, "[NSEW]")) # remove direction letter
+  hemi <- str_extract(x, "[NSEW]")           # extract N/S/E/W
+  ifelse(hemi %in% c("S", "W"), -val, val)   # make S and W negative
+}
+
+storms_clean <- storm_data %>%
+  mutate(
+    lat = to_decimal(LAT),  # convert LAT column
+    lon = to_decimal(LON)   # convert LON column
+  ) %>%
+  filter(!is.na(lat), !is.na(lon)) # remove missing coords
+```
+
+Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.
+
+```{r}
+storms_sf <- storms_clean %>%
+  st_as_sf(
+    coords = c("lon", "lat"),  # which columns are coordinates
+    crs = 4326,                # WGS84 coordinate system
+    remove = FALSE             # keep original lat/lon columns
+  )
+
+# Make sure coordinate systems match US states
+storms_sf <- st_transform(storms_sf, st_crs(us_states))
+```
+
+
+
+```{r}
+# Make sure time is ordered correctly (IBTrACS ISO_TIME is usually already POSIXct,
+# but this guarantees it)
+storms_sf <- storms_sf %>%
+  mutate(ISO_TIME = as.POSIXct(ISO_TIME, tz = "UTC"))
+
+# Count points per storm and keep only storms with at least 2 points
+tracks_sf <- storms_sf %>%
+  arrange(SID, ISO_TIME) %>%
+  group_by(SID) %>%
+  mutate(n_pts = n()) %>%
+  ungroup() %>%
+  filter(n_pts >= 2) %>%               # KEY FIX
+  group_by(SID) %>%
+  summarise(do_union = FALSE) %>%
+  st_cast("LINESTRING") %>%
+  ungroup()
+
+```
+
+
+
+```{r}
+ggplot() +
+  geom_sf(data = us_states,
+          fill = "grey95",
+          color = "white",
+          linewidth = 0.2) +     # draw US states
+
+  geom_sf(data = tracks_sf,
+          alpha = 0.25,
+          linewidth = 0.3) +     # draw storm tracks
+
+  coord_sf(xlim = c(-100, -60),
+           ylim = c(20, 50)) +   # zoom into US region
+
+  labs(
+    title = "Historical Storm Tracks (IBTrACS NA)",
+    x = NULL, y = NULL
+  ) +
+
+  theme_minimal()
+```
+
+
+```{r}
+storm_state_hits <- st_join(
+  storms_sf,                         # storm points
+  us_states %>% select(NAME)         # state polygons
+)
+```
+
+
+
+
+
